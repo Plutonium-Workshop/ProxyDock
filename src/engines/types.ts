@@ -6,6 +6,8 @@ export type EngineOpenInput = {
   wisp: string;
   /** The iframe the engine controls. It is already attached and blank. */
   iframe: HTMLIFrameElement;
+  /** One of the versions listed in /engines/status.json. */
+  version: string;
 };
 
 export type EngineSession = {
@@ -19,7 +21,6 @@ export type EngineSession = {
 export type Engine = {
   id: string;
   name: string;
-  version: string;
   /** One short line shown on the engine card. */
   summary: string;
   /** Sort order on the home screen. */

@@ -7,8 +7,17 @@ const STORAGE_KEY = "proxydock.settings.v1";
 const DEFAULT_WISP = "wss://wisp.plutoniumnet.work/";
 const PUBLIC_WISP = "wss://wisp.mercurywork.shop/";
 
+type VersionInfo = {
+  version: string;
+  available: boolean;
+  note?: string | null;
+};
+
+type StatusMap = Record<string, VersionInfo[]>;
+
 type SavedSettings = {
   engineId: string;
+  version: string;
   wisp: string;
   remember: boolean;
 };
@@ -29,6 +38,8 @@ const home = query<HTMLElement>("#home");
 const proxyView = query<HTMLElement>("#proxy-view");
 const engineList = query<HTMLElement>("#engine-list");
 const proxyForm = query<HTMLFormElement>("#proxy-form");
+const versionSelect = query<HTMLSelectElement>("#version-select");
+const versionNote = query<HTMLElement>("#version-note");
 const targetInput = query<HTMLInputElement>("#target-input");
 const wispInput = query<HTMLInputElement>("#wisp-input");
 const formError = query<HTMLElement>("#form-error");
@@ -51,13 +62,14 @@ const settingsButton = query<HTMLButtonElement>("#settings-btn");
 const settingsDialog = query<HTMLDialogElement>("#settings-dialog");
 const settingsForm = query<HTMLFormElement>("#settings-form");
 const settingsEngine = query<HTMLSelectElement>("#settings-engine");
+const settingsVersion = query<HTMLSelectElement>("#settings-version");
 const settingsWisp = query<HTMLInputElement>("#settings-wisp");
 const settingsRemember = query<HTMLInputElement>("#settings-remember");
 const settingsClear = query<HTMLButtonElement>("#settings-clear");
 const settingsClose = query<HTMLButtonElement>("#settings-close");
 const settingsError = query<HTMLElement>("#settings-error");
 
-let availability: Record<string, boolean> = {};
+let status: StatusMap = {};
 let session: EngineSession | null = null;
 let remember = true;
 let runId = 0;
@@ -74,6 +86,7 @@ function readSaved(): SavedSettings | null {
     if (!parsed || typeof parsed !== "object") return null;
     return {
       engineId: typeof parsed.engineId === "string" ? parsed.engineId : "",
+      version: typeof parsed.version === "string" ? parsed.version : "",
       wisp: typeof parsed.wisp === "string" ? parsed.wisp : "",
       remember: parsed.remember !== false,
     };
@@ -98,6 +111,64 @@ function clearSaved(): void {
   }
 }
 
+/* ------------------------------ versions ------------------------------- */
+
+function compareVersions(a: string, b: string): number {
+  const parse = (value: string) => {
+    const [main, pre] = value.split("-");
+    const nums = main.split(".").map(Number);
+    return { nums, pre: pre ?? "" };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa.nums[i] ?? 0) - (pb.nums[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre, "en", { numeric: true });
+}
+
+function versionsOf(engineId: string): VersionInfo[] {
+  return [...(status[engineId] ?? [])].sort((a, b) =>
+    compareVersions(a.version, b.version),
+  );
+}
+
+function latestAvailable(engineId: string): string {
+  const list = versionsOf(engineId);
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].available) return list[i].version;
+  }
+  return "";
+}
+
+function pickVersion(engineId: string, candidate?: string): string {
+  const list = versionsOf(engineId);
+  if (
+    candidate &&
+    list.some((entry) => entry.version === candidate && entry.available)
+  ) {
+    return candidate;
+  }
+  return latestAvailable(engineId);
+}
+
+function isVersionAvailable(engineId: string, version: string): boolean {
+  return versionsOf(engineId).some(
+    (entry) => entry.version === version && entry.available,
+  );
+}
+
+function pickEngineId(candidate?: string): string {
+  const available = engines.filter(
+    (engine) => latestAvailable(engine.id) !== "",
+  );
+  const match = available.find((engine) => engine.id === candidate);
+  return (match ?? available[0] ?? engines[0])?.id ?? "";
+}
+
 /* -------------------------------- home --------------------------------- */
 
 function escapeHtml(value: string): string {
@@ -111,16 +182,60 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => map[character] ?? character);
 }
 
-function pickEngineId(candidate?: string): string {
-  const available = engines.filter((engine) => availability[engine.id] !== false);
-  const match = available.find((engine) => engine.id === candidate);
-  return (match ?? available[0] ?? engines[0])?.id ?? "";
+function renderVersionOptions(
+  engineId: string,
+  preferredVersion?: string,
+): void {
+  const list = versionsOf(engineId);
+  versionSelect.replaceChildren();
+
+  if (!list.length) {
+    versionSelect.append(new Option("No builds available", ""));
+    versionSelect.disabled = true;
+    versionNote.textContent =
+      "This engine has no builds. Run the build first, then reload.";
+    return;
+  }
+
+  for (const info of [...list].reverse()) {
+    const label =
+      `v${info.version}` +
+      (info.version === latestAvailable(engineId) ? " · latest" : "") +
+      (info.available ? "" : " · unavailable");
+    const option = new Option(label, info.version);
+    option.disabled = !info.available;
+    if (info.note) option.title = info.note;
+    versionSelect.append(option);
+  }
+
+  versionSelect.value = pickVersion(engineId, preferredVersion);
+  versionSelect.disabled = !latestAvailable(engineId);
+  updateVersionNote();
 }
 
-function renderEngines(preferredId: string): void {
+function updateVersionNote(): void {
+  const info = versionsOf(selectedEngineId()).find(
+    (entry) => entry.version === versionSelect.value,
+  );
+
+  if (info?.note) {
+    versionNote.textContent = info.note;
+  } else if (!info) {
+    versionNote.textContent =
+      "No builds for this engine. Run the build first, then reload.";
+  } else {
+    versionNote.textContent = "Latest is selected by default.";
+  }
+}
+
+function renderEngines(
+  preferredId: string,
+  preferredVersion?: string,
+): void {
   engineList.innerHTML = engines
     .map((engine) => {
-      const ok = availability[engine.id] !== false;
+      const latest = latestAvailable(engine.id);
+      const ok = latest !== "";
       const checked = ok && engine.id === preferredId;
       return `
         <label class="engine-card${ok ? "" : " is-missing"}">
@@ -129,15 +244,19 @@ function renderEngines(preferredId: string): void {
           <span class="engine-body">
             <span class="engine-head">
               <strong>${escapeHtml(engine.name)}</strong>
-              <span class="engine-version">v${escapeHtml(engine.version)}</span>
+              <span class="engine-version">${
+                ok ? `v${escapeHtml(latest)}` : "No builds"
+              }</span>
             </span>
             <span class="engine-note">${
-              ok ? escapeHtml(engine.summary) : "Not available yet"
+              ok ? escapeHtml(engine.summary) : "Engine files are not built."
             }</span>
           </span>
         </label>`;
     })
     .join("");
+
+  renderVersionOptions(preferredId, preferredVersion);
 }
 
 function selectedEngineId(): string {
@@ -145,6 +264,20 @@ function selectedEngineId(): string {
     'input[name="engine"]:checked',
   );
   return checked?.value ?? pickEngineId();
+}
+
+function selectedVersion(): string {
+  return versionSelect.value;
+}
+
+function persistCurrent(): void {
+  if (!remember) return;
+  writeSaved({
+    engineId: selectedEngineId(),
+    version: selectedVersion(),
+    wisp: wispInput.value,
+    remember: true,
+  });
 }
 
 function showFormError(message: string): void {
@@ -224,20 +357,25 @@ function armSlowLoadHint(): void {
   }, 30000);
 }
 
-async function openProxy(engine: Engine, target: string, wisp: string): Promise<void> {
+async function openProxy(
+  engine: Engine,
+  version: string,
+  target: string,
+  wisp: string,
+): Promise<void> {
   const id = ++runId;
 
   session = null;
 
   home.hidden = true;
   proxyView.hidden = false;
-  engineBadge.textContent = `${engine.name} · v${engine.version}`;
+  engineBadge.textContent = `${engine.name} · v${version}`;
   proxyUrlInput.value = target;
-  document.title = `${engine.name} — ProxyDock`;
+  document.title = `${engine.name} ${version} — ProxyDock`;
   proxyFrame.src = "about:blank";
 
   setOverlay({
-    title: `Starting ${engine.name}`,
+    title: `Starting ${engine.name} ${version}`,
     detail: "Checking your Wisp server…",
     busy: true,
   });
@@ -251,7 +389,11 @@ async function openProxy(engine: Engine, target: string, wisp: string): Promise<
       detail: messageOf(error),
       busy: false,
       actions: [
-        { label: "Try again", primary: true, run: () => void openProxy(engine, target, wisp) },
+        {
+          label: "Try again",
+          primary: true,
+          run: () => void openProxy(engine, version, target, wisp),
+        },
         { label: "Back to home", run: goHome },
       ],
     });
@@ -260,8 +402,10 @@ async function openProxy(engine: Engine, target: string, wisp: string): Promise<
 
   if (id !== runId) return;
 
-  // Save the Wisp only after it has answered, so a typo does not stick.
-  if (remember) writeSaved({ engineId: engine.id, wisp, remember: true });
+  // Save only after the Wisp has answered, so a typo does not stick.
+  if (remember) {
+    writeSaved({ engineId: engine.id, version, wisp, remember: true });
+  }
 
   setOverlay({
     title: `Loading ${hostOf(target)}`,
@@ -271,7 +415,12 @@ async function openProxy(engine: Engine, target: string, wisp: string): Promise<
   armSlowLoadHint();
 
   try {
-    const opened = await engine.open({ target, wisp, iframe: proxyFrame });
+    const opened = await engine.open({
+      target,
+      wisp,
+      iframe: proxyFrame,
+      version,
+    });
     if (id !== runId) {
       opened.destroy();
       return;
@@ -281,11 +430,15 @@ async function openProxy(engine: Engine, target: string, wisp: string): Promise<
     if (id !== runId) return;
     clearTimeout(slowLoadTimer);
     setOverlay({
-      title: `Could not start ${engine.name}`,
+      title: `Could not start ${engine.name} ${version}`,
       detail: messageOf(error),
       busy: false,
       actions: [
-        { label: "Try again", primary: true, run: () => void openProxy(engine, target, wisp) },
+        {
+          label: "Try again",
+          primary: true,
+          run: () => void openProxy(engine, version, target, wisp),
+        },
         { label: "Back to home", run: goHome },
       ],
     });
@@ -319,9 +472,7 @@ function runReload(): void {
       title: "Reload failed",
       detail: messageOf(error),
       busy: false,
-      actions: [
-        { label: "Back to home", primary: true, run: goHome },
-      ],
+      actions: [{ label: "Back to home", primary: true, run: goHome }],
     });
   }
 }
@@ -372,16 +523,41 @@ function navigateInProxy(raw: string): void {
 
 /* ------------------------------- settings ------------------------------ */
 
+function renderSettingsVersions(engineId: string, preferred?: string): void {
+  const list = versionsOf(engineId);
+  settingsVersion.replaceChildren();
+
+  if (!list.length) {
+    settingsVersion.append(new Option("No builds available", ""));
+    settingsVersion.disabled = true;
+    return;
+  }
+
+  for (const info of [...list].reverse()) {
+    const option = new Option(
+      `v${info.version}` + (info.available ? "" : " · unavailable"),
+      info.version,
+    );
+    option.disabled = !info.available;
+    if (info.note) option.title = info.note;
+    settingsVersion.append(option);
+  }
+
+  settingsVersion.value = pickVersion(engineId, preferred);
+  settingsVersion.disabled = !latestAvailable(engineId);
+}
+
 function openSettings(): void {
   settingsEngine.innerHTML = engines
     .map((engine) => {
-      const ok = availability[engine.id] !== false;
+      const ok = latestAvailable(engine.id) !== "";
       return `<option value="${engine.id}" ${ok ? "" : "disabled"}>${escapeHtml(
         engine.name,
-      )}${ok ? "" : " — not available yet"}</option>`;
+      )}${ok ? "" : " — no builds"}</option>`;
     })
     .join("");
   settingsEngine.value = selectedEngineId();
+  renderSettingsVersions(settingsEngine.value, selectedVersion());
   settingsWisp.value = wispInput.value;
   settingsRemember.checked = remember;
   settingsError.hidden = true;
@@ -390,6 +566,13 @@ function openSettings(): void {
 
 function saveSettings(): void {
   const engineId = settingsEngine.value;
+  const version = settingsVersion.value;
+
+  if (!isVersionAvailable(engineId, version)) {
+    settingsError.textContent = "Choose an engine version that is available.";
+    settingsError.hidden = false;
+    return;
+  }
 
   let wisp: string;
   try {
@@ -402,31 +585,31 @@ function saveSettings(): void {
 
   remember = settingsRemember.checked;
   if (remember) {
-    writeSaved({ engineId, wisp, remember: true });
+    writeSaved({ engineId, version, wisp, remember: true });
   } else {
     clearSaved();
   }
 
   wispInput.value = wisp;
-  renderEngines(availability[engineId] === false ? pickEngineId() : engineId);
+  renderEngines(engineId, version);
   settingsDialog.close();
 }
 
 /* --------------------------------- init -------------------------------- */
 
-async function loadAvailability(): Promise<void> {
+async function loadStatus(): Promise<void> {
   try {
     const response = await fetch("/engines/status.json", { cache: "no-store" });
-    if (!response.ok) return;
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = (await response.json()) as Record<
       string,
-      { available?: boolean }
+      { versions?: VersionInfo[] }
     >;
     for (const [id, value] of Object.entries(data)) {
-      availability[id] = value.available !== false;
+      status[id] = Array.isArray(value.versions) ? value.versions : [];
     }
   } catch {
-    // Keep every engine visible; a real failure is reported on Go.
+    status = {};
   }
 }
 
@@ -434,12 +617,19 @@ async function init(): Promise<void> {
   const saved = readSaved();
   remember = saved?.remember ?? true;
 
-  await loadAvailability();
+  await loadStatus();
 
-  renderEngines(pickEngineId(saved?.engineId));
+  const engineId = pickEngineId(saved?.engineId);
+  renderEngines(engineId, saved?.version);
   targetInput.value = "";
   wispInput.value = saved?.wisp?.trim() ? saved.wisp : DEFAULT_WISP;
   clearTimeout(slowLoadTimer);
+
+  if (!latestAvailable(engineId)) {
+    showFormError(
+      "No engine builds were found. Run `npm run build` first, then reload.",
+    );
+  }
 }
 
 /* ------------------------------- events -------------------------------- */
@@ -449,12 +639,14 @@ proxyForm.addEventListener("submit", (event) => {
   hideFormError();
 
   const engine = engines.find((item) => item.id === selectedEngineId());
-  if (!engine) {
-    showFormError("No proxy engine is available.");
+  if (!engine || latestAvailable(engine.id) === "") {
+    showFormError("No proxy engine is available. Run the build first.");
     return;
   }
-  if (availability[engine.id] === false) {
-    showFormError(`${engine.name} is not available yet. Choose another engine.`);
+
+  const version = selectedVersion();
+  if (!isVersionAvailable(engine.id, version)) {
+    showFormError("That engine version is not available. Choose another one.");
     return;
   }
 
@@ -471,17 +663,20 @@ proxyForm.addEventListener("submit", (event) => {
   targetInput.value = target;
   wispInput.value = wisp;
 
-  void openProxy(engine, target, wisp);
+  void openProxy(engine, version, target, wisp);
 });
 
 engineList.addEventListener("change", (event) => {
   const input = event.target as HTMLInputElement;
-  if (input.name !== "engine" || !remember) return;
-  writeSaved({
-    engineId: input.value,
-    wisp: wispInput.value,
-    remember: true,
-  });
+  if (input.name !== "engine") return;
+  hideFormError();
+  renderVersionOptions(input.value);
+  persistCurrent();
+});
+
+versionSelect.addEventListener("change", () => {
+  updateVersionNote();
+  persistCurrent();
 });
 
 publicWispButton.addEventListener("click", () => {
@@ -505,6 +700,10 @@ proxyFrame.addEventListener("load", () => {
 
 settingsButton.addEventListener("click", openSettings);
 settingsClose.addEventListener("click", () => settingsDialog.close());
+
+settingsEngine.addEventListener("change", () => {
+  renderSettingsVersions(settingsEngine.value);
+});
 
 settingsForm.addEventListener("submit", (event) => {
   event.preventDefault();

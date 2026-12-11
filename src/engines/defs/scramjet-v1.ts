@@ -1,56 +1,127 @@
 import type { Engine } from "../types";
-import { registerEngineWorker } from "../runtime";
+import {
+  broadcastTransport,
+  connectBareMux,
+  delay,
+  registerEngineWorker,
+  resetLegacyScramjetDatabase,
+} from "../runtime";
 
 /**
- * Scramjet v1 (npm @mercuryworkshop/scramjet@1.0.2, installed under the
- * alias `scramjet-v1` so it can sit beside v2).
+ * Scramjet v1, all four published versions, each in its own scope.
  *
- * v1 is service-worker based. Its worker is a thin wrapper (written by
- * scripts/sync-engines.mjs) that imports the bundle, codecs, config and
- * worker, then routes prefixed URLs. The prefix uses the "plain" codec, so
- * the encoded URL is just encodeURIComponent(target).
+ * 1.0.0/1.0.1/1.0.2 use a classic ScramjetServiceWorker and bare-mux 1.x.
+ * 1.1.0 uses the controller/worker split, ScramjetController and bare-mux
+ * 2.1.9. The two paths share nothing but the engine card.
  */
-const SERVICE_PREFIX = "/engines/scramjet-v1/service/";
-const SW_PATH = "/engines/scramjet-v1/sw.js";
-const SCOPE = "/engines/scramjet-v1/";
+const CONTROLLER_VERSION = "1.1.0";
 
-/**
- * Scramjet v1 bundles bare-mux 1.x. That version has no SharedWorker: the
- * page broadcasts { type: "set", name } on the "bare-mux" channel and the
- * worker evaluates `name` as a constructor. Our v1 worker is a module worker
- * that imports Epoxy and exposes it as `self.EpoxyTransport`, so this name
- * resolves inside the worker.
- */
-function broadcastTransport(wisp: string): void {
-  const channel = new BroadcastChannel("bare-mux");
-  channel.postMessage({
-    type: "set",
-    data: { name: "EpoxyTransport.EpoxyClient", config: [{ wisp }] },
+type EngineFrame = {
+  go(url: string): void;
+};
+
+type ScramjetControllerInstance = {
+  init(): Promise<void> | void;
+  createFrame(element: HTMLIFrameElement): EngineFrame;
+};
+
+type ScramjetControllerClass = new (init: {
+  prefix: string;
+  files: { all: string; wasm: string; sync: string };
+}) => ScramjetControllerInstance;
+
+function loadScript(src: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = () => resolve();
+    script.onerror = () =>
+      reject(
+        new Error(`Could not load ${src}. Run the build so engine files exist.`),
+      );
+    document.head.append(script);
   });
-  channel.close();
 }
 
 export default {
   id: "scramjet-v1",
   name: "Scramjet v1",
-  version: "1.0.2",
   summary: "Early Scramjet pipeline. Useful as a compatibility fallback.",
   order: 2,
 
-  async open({ target, wisp, iframe }) {
-    await registerEngineWorker(SW_PATH, SCOPE, { module: true });
+  async open({ target, wisp, iframe, version }) {
+    const base = `/engines/scramjet-v1/${version}/`;
 
+    if (version !== CONTROLLER_VERSION) {
+      await registerEngineWorker(`${base}sw.js`, base, { module: true });
+
+      let current = target;
+      const navigate = (url: string) => {
+        current = url;
+        broadcastTransport(wisp);
+        iframe.src = `${base}service/${encodeURIComponent(url)}`;
+      };
+
+      broadcastTransport(wisp);
+      // Give the worker a moment to process the broadcast before its first fetch.
+      await delay(200);
+      navigate(target);
+
+      return {
+        navigate,
+        reload: () => navigate(current),
+        destroy: () => {
+          // Switching engines unregisters this worker.
+        },
+      };
+    }
+
+    // 1.1.0: the page needs the core/controller bundle, and the worker loads
+    // the same bundle for its own service-worker runtime.
+    await registerEngineWorker(`${base}sw.js`, base);
+    await loadScript(`${base}scramjet.all.js`);
+
+    const loader = (
+      window as unknown as {
+        $scramjetLoadController?: () =>
+          | ScramjetControllerClass
+          | { ScramjetController: ScramjetControllerClass };
+      }
+    ).$scramjetLoadController;
+
+    if (!loader) {
+      throw new Error("Scramjet v1.1.0 did not register its controller.");
+    }
+
+    const loaded = loader();
+    const Controller =
+      typeof loaded === "function" ? loaded : loaded.ScramjetController;
+    if (!Controller) {
+      throw new Error("Scramjet v1.1.0 did not register its controller.");
+    }
+
+    const controller = new Controller({
+      prefix: `${base}service/`,
+      files: {
+        all: `${base}scramjet.all.js`,
+        wasm: `${base}scramjet.wasm.wasm`,
+        sync: `${base}scramjet.sync.js`,
+      },
+    });
+
+    await resetLegacyScramjetDatabase();
+    await controller.init();
+    await connectBareMux(wisp);
+
+    const frame = controller.createFrame(iframe);
     let current = target;
+
     const navigate = (url: string) => {
       current = url;
-      broadcastTransport(wisp);
-      iframe.src = SERVICE_PREFIX + encodeURIComponent(url);
+      frame.go(url);
     };
 
-    // Give the worker a moment to process the broadcast before its first fetch.
-    broadcastTransport(wisp);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    navigate(target);
+    frame.go(target);
 
     return {
       navigate,

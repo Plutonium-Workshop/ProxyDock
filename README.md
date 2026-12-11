@@ -1,47 +1,108 @@
 # ProxyDock
 
 ProxyDock is one clean front end for client-side web proxy engines. Pick an
-engine, type a website URL, give a Wisp server, and the site loads in place
-inside an iframe the engine controls.
+engine, pick a version, type a website URL, give a Wisp server, and the site
+loads in place inside an iframe the engine controls.
 
 - No accounts, no ads, no telemetry.
 - Nothing is sent anywhere except the Wisp server you type.
 - Static site: no backend, no database.
+- Every published version of each engine is available in the picker (latest by
+  default). Builds that cannot run with Wisp are listed but disabled.
 
-## Engines
+## Engines and versions
 
-| Engine | Package | Version | Notes |
+| Engine | Versions | Selectable | Where the files come from |
 | --- | --- | --- | --- |
-| Ultraviolet | `@titaniumnetwork-dev/ultraviolet` | 3.2.10 | Works, but upstream marks it deprecated and unmaintained. |
-| Scramjet v1 | `@mercuryworkshop/scramjet@1.0.2` (installed as `scramjet-v1`) | 1.0.2 | Still on npm. Old pipeline; many modern sites break. Needs module service workers. |
-| Scramjet v2 | `@mercuryworkshop/scramjet` + `@mercuryworkshop/scramjet-controller` | 2.1.0 / 0.1.0 | Current engine. Best on modern sites. |
+| Ultraviolet | 43 (`1.0.2` … `3.2.10`) | 20 (`3.0.0` and newer) | Committed under `vendor/engines/ultraviolet/` |
+| Scramjet v1 | 4 (`1.0.0` … `1.1.0`) | 4 | Committed under `vendor/engines/scramjet-v1/` |
+| Scramjet v2 | 9 (`2.0.0-alpha` … `2.1.0`) | 4 (`2.0.67-alpha` and newer) | Downloaded on every build into `public/engines/scramjet-v2/` |
 
-Each engine lives under its own path and has its own service worker scope:
+Ultraviolet and Scramjet v1 are frozen: UV is unmaintained and the 1.x line is
+over. Their runtime builds are archived in the repo so a build never depends on
+npm for them. Scramjet v2 is still moving, so every published 2.x build is
+pulled during the build.
+
+The picker lists versions newest first. Your engine and version choice is saved
+in `localStorage` along with the Wisp URL. If a saved version disappears, the
+app falls back to the latest available one.
+
+### Which versions run
+
+- **Ultraviolet 3.x** runs. `3.0.0`/`3.0.1`/`3.1.0` use bare-mux 1.x;
+  `3.2.x` uses bare-mux 2.x. Both paths are wired.
+- **Ultraviolet 1.x and 2.x** are archived and listed, but disabled. They use
+  `@tomphttp/bare-client` and need a Bare server, which this app does not run.
+  The version note in the picker says so.
+- **Scramjet v1** all four versions run. `1.0.x` uses the classic worker and
+  bare-mux 1.x. `1.1.0` uses `ScramjetController`, its bundled worker loader and
+  bare-mux 2.1.9.
+- **Scramjet v2** `2.0.67-alpha`, `2.0.67-alpha.1`, `2.0.67-alpha.2` and `2.1.0`
+  run with the matching controller. The five earlier alphas
+  (`2.0.0-alpha` … `2.0.6-alpha`) are still downloaded and archived, but
+  disabled: they predate the current controller API (or, for `2.0.0-alpha`, use
+  an obsolete bare-mux generation). Each one carries that note in the picker.
+
+### Paths and scopes
+
+Every engine version has its own directory and service worker scope:
 
 ```
-/engines/ultraviolet/       scope /engines/ultraviolet/
-/engines/scramjet-v1/       scope /engines/scramjet-v1/
-/engines/scramjet-v2/       scope /engines/scramjet-v2/
+/engines/ultraviolet/<version>/          scope /engines/ultraviolet/<version>/
+/engines/scramjet-v1/<version>/          scope /engines/scramjet-v1/<version>/
+/engines/scramjet-v2/<version>/          scope /engines/scramjet-v2/<version>/
 ```
 
-When you open an engine, ProxyDock unregisters the other engine workers first.
-That is why switching engines works: two engine workers never answer the same
-request.
+Proxied pages live under `<version>/service/`. When you open an engine,
+ProxyDock unregisters every other engine worker first. Two versions of the same
+engine therefore never answer the same request.
 
-Engine runtime files are copied from `node_modules` into `public/engines/` (and
-`public/vendor/` for bare-mux and the epoxy transport) by
-`scripts/sync-engines.mjs`. The script runs automatically before `dev` and
-`build`. If a package is missing, that engine card shows **Not available yet**
-instead of pretending to work.
+`public/engines/status.json` is generated at build time and lists, for every
+engine, each version with `available` and an optional `note`. The UI reads that
+file; it does not guess.
 
-Engine transport generations differ:
+## Build inputs
 
-- Ultraviolet uses bare-mux 2.x (SharedWorker, page sets the transport).
-- Scramjet v1 bundles bare-mux 1.x. Its worker is registered as a **module
-  service worker**, imports Epoxy, and receives the transport name over a
-  `BroadcastChannel`. bare-mux 1.x then evaluates that name inside the worker.
-- Scramjet v2 uses proxy-transports/libcurl 2 and keeps the transport in the
-  page, with the worker forwarding requests over a `MessagePort`.
+### Archived engines (committed)
+
+`vendor/engines/` contains the `dist` runtime files for all 43 Ultraviolet
+versions and all 4 Scramjet v1 versions, plus `manifest.json` with the adapter
+and support flag for each. The folder is about 33 MB and is part of the repo.
+
+`npm run vendor:legacy` rebuilds the archive from npm. Run it only when you want
+to refresh or extend the archive; the normal build reads the committed files.
+If the archive is missing, the build fails with a clear message.
+
+### Scramjet v2 (downloaded at build)
+
+`scripts/fetch-scramjet-v2.mjs` lists the published 2.x versions from the npm
+registry, pairs each with a controller, downloads both tarballs, and copies the
+core, wasm, controller and a generated `sw.js` into
+`public/engines/scramjet-v2/<version>/`. Tarballs are cached in
+`node_modules/.cache/proxydock/tarballs`, so a second build works offline.
+Downloads are limited to three at a time, and one failed version becomes a
+disabled entry instead of failing the whole build.
+
+The controller pairings are frozen for the old alphas (some controllers assert
+the exact core version). A future 2.x version is paired with the newest
+controller on the same `0.x` line.
+
+### Transport model
+
+- **UV 3.2.x**: module service worker imports Epoxy; the page sets the transport
+  in the bare-mux SharedWorker.
+- **UV 3.0.x/3.1.0 and Scramjet 1.0.x**: module service worker imports Epoxy and
+  exposes `self.EpoxyTransport`; the page broadcasts the transport name on the
+  `bare-mux` channel because bare-mux 1.x evaluates it inside the worker.
+- **Scramjet 1.1.0**: classic worker loads `scramjet.all.js`; the page runs the
+  bundled controller, initialises its config, and sets a bare-mux 2 transport.
+- **Scramjet 2.0.67+**: classic worker loads `controller.sw.js`; the page loads
+  `scramjet.js` + `controller.api.js`, passes a libcurl 2 transport, and the
+  controller makes a fresh prefixed URL per frame.
+
+`self.EpoxyTransport` needs `eval` inside a service worker. Hosts that set a
+Content-Security-Policy for worker scripts must allow `'unsafe-eval'` and
+`'wasm-unsafe-eval'` for the bare-mux 1.x engines.
 
 ## Run it
 
@@ -56,8 +117,8 @@ Open the URL that Vite prints (normally `http://127.0.0.1:5173`).
 
 The Wisp field is prefilled with `wss://wisp.plutoniumnet.work/`. You can change
 it. The **Use a public demo server** link fills in
-`wss://wisp.mercurywork.shop/`, which is a shared demo server with bandwidth
-limits. For real use, run your own Wisp server.
+`wss://wisp.mercurywork.shop/`, a shared demo server with bandwidth limits. For
+real use, run your own Wisp server.
 
 ### Test with a local Wisp server
 
@@ -75,39 +136,40 @@ npm run build
 npm run preview
 ```
 
-`npm run build` type-checks, copies the engine files, and writes a static site
-to `dist/`.
+`npm run build` type-checks, rebuilds `public/engines/` (including the Scramjet
+v2 downloads), and writes a static site to `dist/`. The first build needs
+network access for the v2 tarballs; later builds use the cache. Expect `dist/`
+to be roughly 45 MB because it contains every archived build.
 
 ## Deploy (static site)
 
 Upload the contents of `dist/` to any static host. ProxyDock needs no server
 code. The host must do these things:
 
-1. **Serve the site from the domain root.** The engine paths are absolute
+1. **Serve the site from the domain root.** Engine paths are absolute
    (`/engines/...`). A sub-path deploy needs code changes.
 2. **Use HTTPS.** Service workers only run in a secure context (HTTPS or
    `localhost`).
 3. **Do not rewrite engine URLs to `index.html`.** Requests to
-   `/engines/<engine>/service/...` are handled by the service worker. If a host
-   still rewrites them (SPA fallback), proxied pages will load the home screen.
-   Exclude `/engines/` from any catch-all rewrite.
+   `/engines/<engine>/<version>/service/...` are handled by a service worker.
+   If a host still rewrites them (SPA fallback), proxied pages load the home
+   screen. Exclude `/engines/` from any catch-all rewrite.
 4. **Serve JavaScript and WebAssembly with the right MIME types.**
    `.js`/`.mjs` as `text/javascript`, `.wasm` as `application/wasm`.
-5. **Allow service worker scope.** Each worker is registered with a scope equal
-   to its own directory, so no `Service-Worker-Allowed` header is needed. Do not
-   add headers that block `/engines/*/sw.js`.
-6. **Allow module service workers for Scramjet v1.** That worker uses
-   `import` and is registered with `{ type: "module" }`. Use a current browser.
-   If you set a Content-Security-Policy on service worker scripts, it must allow
-   `eval` and WebAssembly (`'unsafe-eval'` / `'wasm-unsafe-eval'`), because
-   Scramjet v1's bare-mux 1.x evaluates the transport constructor by name.
-   Without eval, v1 reports an error; the other engines still work.
+5. **Allow service worker scope.** Every worker is registered with a scope equal
+   to its own version directory, so no `Service-Worker-Allowed` header is
+   needed. Do not block `/engines/*/*/sw.js`.
+6. **Allow module service workers and eval where noted.** UV and Scramjet v1
+   workers are registered as modules. If you set CSP for worker scripts, allow
+   `eval` and WebAssembly (`'unsafe-eval'` / `'wasm-unsafe-eval'`) for the
+   bare-mux 1.x engines. Without eval those versions report an error; newer
+   versions still work.
 7. **Let the browser reach your Wisp server over `wss://`.** An HTTPS page
    cannot open a `ws://` connection. Mixed content is blocked.
 
 Cross-origin headers (CORS, COOP/COEP) are **not** required for the default
-setup: the service worker fetches through the Wisp tunnel, not directly from
-the host. Some individual sites may still fail for their own reasons.
+setup: the service worker fetches through the Wisp tunnel, not directly from the
+host. Some individual sites may still fail for their own reasons.
 
 No build-time environment variables or secrets are used.
 
@@ -126,18 +188,16 @@ Minimal Wisp servers:
 ## How it works
 
 - `index.html` is the whole UI: home screen, proxy view, settings dialog.
-- `src/main.ts` handles validation, the Wisp check, the frame, and errors.
+- `src/main.ts` loads `/engines/status.json`, renders the engine and version
+  pickers, validates input, checks the Wisp, and shows errors.
 - `src/engines/registry.ts` auto-loads every file in `src/engines/defs/`, so a
   new engine is one file to add.
-- Each engine definition owns its service worker registration and its URL
-  scheme:
-  - Ultraviolet uses bare-mux 2.x plus Epoxy and navigates the iframe to
-    `/engines/ultraviolet/service/<encoded URL>`.
-  - Scramjet v1 runs as a module worker, imports Epoxy there, and gets its
-    transport from a `bare-mux` BroadcastChannel. It navigates to
-    `/engines/scramjet-v1/service/<encoded URL>`.
-  - Scramjet v2 uses libcurl 2 (proxy-transports) and the Scramjet controller.
-    The controller makes a fresh prefixed URL for each frame.
+- Each engine definition receives the chosen `version`, builds its versioned
+  paths, registers its worker, starts its transport, and navigates.
+- `scripts/sync-engines.mjs` publishes the archived engines and writes the
+  per-version configs and workers.
+- `scripts/fetch-scramjet-v2.mjs` pulls the v2 builds.
+- `scripts/vendor-legacy.mjs` rebuilds the committed UV/Scramjet v1 archive.
 - Errors are shown as short messages in an overlay. A dead Wisp server is
   detected with a real WebSocket before the engine starts.
 
@@ -146,6 +206,12 @@ Minimal Wisp servers:
 - Ultraviolet is deprecated upstream. It still proxies sites, but expect bugs.
 - Scramjet v1 is old and incomplete by its own README. It is kept as a
   compatibility option, not as the default choice.
+- Archived versions are snapshots. Older engines may fail on modern sites even
+  when the engine itself starts. The version picker is for testing and
+  compatibility, not a promise that every site works on every build.
+- Scramjet v1.1.0 writes its config to an IndexedDB database named
+  `$scramjet`. ProxyDock resets that database when its schema does not match,
+  which can clear proxied cookies for that engine.
 - Some sites block proxies, require logins, or break under rewriting. No proxy
   engine works everywhere.
 - Captchas and bot checks can appear. ProxyDock does not solve them.
@@ -159,9 +225,9 @@ ProxyDock is MIT licensed; see `LICENSE`.
 The engine bundles keep their own licences. At the time of writing:
 
 - Ultraviolet: MIT.
-- Scramjet v1 and v2, Scramjet controller, epoxy transport, libcurl transport:
-  AGPL-3.0-only.
-- bare-mux: see its package licence.
+- Scramjet 1.0.x: ISC. Scramjet 1.1.0 and 2.0.0-alpha: MIT.
+- Scramjet 2.0.67+ and the controllers for those builds: AGPL-3.0-only.
+- bare-mux, epoxy transport and libcurl transport: see their package licences.
 
 If you publish a built site, you distribute those engine files too, so you must
 comply with their licences. In particular, the AGPL requires you to offer the

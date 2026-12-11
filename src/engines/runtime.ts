@@ -37,6 +37,56 @@ export async function connectBareMux(wisp: string): Promise<void> {
   );
 }
 
+/**
+ * bare-mux 1.x has no SharedWorker. The page broadcasts a transport
+ * constructor name and the service worker evaluates it. The name resolves to
+ * `self.EpoxyTransport.EpoxyClient`, which our module workers define.
+ */
+export function broadcastTransport(wisp: string): void {
+  const channel = new BroadcastChannel("bare-mux");
+  channel.postMessage({
+    type: "set",
+    data: { name: "EpoxyTransport.EpoxyClient", config: [{ wisp }] },
+  });
+  channel.close();
+}
+
+export function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Scramjet 1.1.0 and 2.0.0-alpha store config in an IndexedDB named
+ * "$scramjet" and only create its object stores during the first upgrade.
+ * A database left by a different Scramjet build can exist at the same
+ * version with other stores, which makes controller.init() fail with
+ * "object store was not found". Drop it only when the config store is absent.
+ */
+export async function resetLegacyScramjetDatabase(
+  force = false,
+): Promise<void> {
+  if (!("indexedDB" in window)) return;
+
+  const db = await new Promise<IDBDatabase | null>((resolve) => {
+    const request = indexedDB.open("$scramjet");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+
+  if (!db) return;
+  const hasConfig = db.objectStoreNames.contains("config");
+  db.close();
+  if (hasConfig && !force) return;
+
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase("$scramjet");
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+    request.onblocked = () => resolve();
+  });
+}
+
 /** Wrap a promise so a silent engine never leaves the user waiting forever. */
 export function withTimeout<T>(
   promise: Promise<T>,
@@ -61,10 +111,10 @@ export function withTimeout<T>(
 const ENGINE_ROOT = "/engines/";
 
 /**
- * Register the service worker for one engine and unregister every other
- * engine worker. Each engine has its own scope, so only one may be live:
- * a stale worker from the previous engine would otherwise keep answering
- * requests for its own prefix.
+ * Register the service worker for one engine version and unregister every
+ * other engine worker. Each version has its own scope, so only one may be
+ * live: a stale worker from the previous engine would otherwise keep
+ * answering requests for its own prefix.
  */
 export async function registerEngineWorker(
   swPath: string,
@@ -100,7 +150,7 @@ export async function registerEngineWorker(
     } as RegistrationOptions & { type: "classic" | "module" });
   } catch (error) {
     throw new Error(
-      "The engine's service worker did not load. Run `npm install && npm run build` so the engine files exist.",
+      "The engine's service worker did not load. Run `npm run build` so the engine files exist.",
       { cause: error },
     );
   }

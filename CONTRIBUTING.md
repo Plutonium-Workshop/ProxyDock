@@ -1,22 +1,25 @@
 # Contributing
 
-## Add a fourth engine
+## Add an engine (or another version)
 
 The registry auto-loads every file in `src/engines/defs/`, so you do not edit a
-central list. The steps below add one engine, start to finish.
+central engine list. Versions are data, not new engine files: one definition
+handles every version of its engine.
 
-### 1. Install the engine package
+### 1. Get the runtime files
 
-```sh
-npm install <package-name>
-```
+Decide whether the engine is frozen or still moving.
 
-Pin the version in `package.json`. If you need two versions of the same package
-(for example v1 and v2), use an npm alias:
+- **Frozen** (no more releases, or you want a fixed archive): add it to
+  `scripts/vendor-legacy.mjs` and commit the downloaded `dist` files under
+  `vendor/engines/<id>/<version>/`. Add an entry to the generated
+  `vendor/engines/manifest.json` with `adapter` and an optional `note`.
+- **Live** (new releases matter): write a fetch step like
+  `scripts/fetch-scramjet-v2.mjs` that downloads the versions during the build,
+  caches tarballs under `node_modules/.cache`, and returns
+  `{ version, available, note }` entries.
 
-```sh
-npm install "myengine-v1@npm:@scope/myengine@1.2.3"
-```
+Do not commit `public/engines/`; it is generated. Do commit `vendor/`.
 
 ### 2. Create the engine file
 
@@ -27,30 +30,23 @@ Create `src/engines/defs/<id>.ts` and default-export an object that satisfies
 import type { Engine } from "../types";
 import { registerEngineWorker, connectBareMux } from "../runtime";
 
-const SERVICE_PREFIX = "/engines/<id>/service/";
-const SW_PATH = "/engines/<id>/sw.js";
-const SCOPE = "/engines/<id>/";
-
 export default {
   id: "<id>",
   name: "My Engine",
-  version: "1.2.3",
   summary: "One short line for the card.",
   order: 4,
 
-  async open({ target, wisp, iframe }) {
-    // Pick the transport that matches the engine generation:
-    //  - bare-mux era: await connectBareMux(wisp)
-    //  - proxy-transports era: create the transport in the page
-    await connectBareMux(wisp);
+  async open({ target, wisp, iframe, version }) {
+    // Every version has its own directory and worker scope.
+    const base = `/engines/<id>/${version}/`;
 
-    // Register the worker and remove the other engines' workers.
-    await registerEngineWorker(SW_PATH, SCOPE);
+    await connectBareMux(wisp);
+    await registerEngineWorker(`${base}sw.js`, base);
 
     let current = target;
     const navigate = (url: string) => {
       current = url;
-      iframe.src = SERVICE_PREFIX + encodeURIComponent(url);
+      iframe.src = `${base}service/${encodeURIComponent(url)}`;
     };
     navigate(target);
 
@@ -65,48 +61,56 @@ export default {
 
 Rules:
 
-- `id` must match the folder name under `public/engines/`.
+- `id` must match the folder name under `public/engines/` and
+  `vendor/engines/`.
 - The service prefix must start with the worker scope, or the worker will not
   see the navigation request.
-- Do not share a scope with another engine.
+- Do not share a scope between versions or engines. The version is part of the
+  scope.
 - `open` must throw a short `Error` on failure. The UI shows its message.
 - `destroy` must not break the next engine. Leaving the worker registered is
   fine; the next `open` unregisters it.
+- If a version cannot work with Wisp, return it in the status with
+  `available: false` and a note. Do not pretend it works.
 
-### 3. Make the engine files available
+### 3. Publish it from the build
 
-Edit `scripts/sync-engines.mjs` and add a `publish("<id>", ...)` block that:
+Add a block to `scripts/sync-engines.mjs` (for archived engines) or call your
+fetch step from there (for live engines). Each version needs:
 
-1. copies the package's runtime files to `public/engines/<id>/`;
-2. writes the engine's config file, if it has one, with absolute paths under
-   `/engines/<id>/`;
-3. writes `sw.js` if the package does not ship a stock worker. The worker must
-   import the engine files and call its own `route` / `fetch` pair.
+1. its runtime files in `public/engines/<id>/<version>/`;
+2. a config file, if the engine has one, with absolute paths under that
+   version directory;
+3. a `sw.js` wrapper if the package does not ship a usable worker.
 
-The script writes `public/engines/status.json`. If a required file is missing,
-the new engine's card automatically shows **Not available yet**. Do not fake
-availability.
+The script writes `public/engines/status.json` as
+`{ engineId: { versions: [{ version, available, note }] } }`. The UI renders
+one option per entry and disables unavailable ones.
 
-Some older engines need a module worker. Scramjet v1 is the example: its
-bare-mux 1.x evaluates a transport constructor by name inside the worker, so
-`sw.js` imports Epoxy and sets `self.EpoxyTransport` before routing. Register
-that worker with `registerEngineWorker(path, scope, { module: true })`. Document
-any CSP requirements in the README.
+Some older engines need a module worker. Scramjet 1.0.x and UV 3.0.x/3.1.0 are
+examples: bare-mux 1.x evaluates a transport constructor by name inside the
+worker, so `sw.js` imports Epoxy, sets `self.EpoxyTransport`, and the page
+broadcasts that name. Register those workers with
+`registerEngineWorker(path, scope, { module: true })`. Document any CSP
+requirements in the README.
 
 Reuse the shared `/vendor/baremux/worker.js` and `/vendor/epoxy/index.mjs` only
-for bare-mux era engines. A newer engine may need its own transport under
-`public/vendor/`.
+for bare-mux era engines. A classic worker cannot import the ES module; use the
+UMD `/vendor/epoxy/index.js` build and `self.EpxMod.default` instead. Newer
+engines may need their own transport.
 
-### 4. Test locally
+### 4. Test several versions
 
 ```sh
 npm run dev
 npm run wisp      # in a second terminal, for a local Wisp server
 ```
 
-Open the app, choose the engine, load `https://example.com`, then try a second
-site and a reload. Switch engines and confirm the previous worker is gone
-(DevTools → Application → Service Workers).
+Open the app, pick the engine, then test the latest version and at least one
+old version. Load `https://example.com`, try a second site and a reload, and
+switch engines. Confirm only one worker is registered in DevTools →
+Application → Service Workers. Check `public/engines/status.json` to make sure
+the disabled versions have honest notes.
 
 Then check the production build:
 
@@ -115,14 +119,19 @@ npm run build
 npm run preview
 ```
 
+`npm run build` downloads Scramjet v2 from npm on the first run. If you are
+offline, the cache under `node_modules/.cache/proxydock` must already exist.
+
 ### 5. Document it
 
-- Add a row to the engine table in `README.md`.
-- Note any extra host requirements (headers, MIME types, files).
-- Note the engine's licence in the README licensing section. Most proxy engines
-  are AGPL-3.0, not MIT.
+- Add the engine and its version range to the table in `README.md`.
+- Note which versions run and which are archived but disabled.
+- Note any extra host requirements (headers, MIME types, CSP, files).
+- Note each version line's licence. UV is MIT, Scramjet 1.x is ISC/MIT, and
+  Scramjet 2.0.67+ is AGPL-3.0-only.
 
 ### 6. Commit
 
-Keep the engine file, the sync-script block, and the README row in the same
-commit. Do not commit `public/engines/` or `public/vendor/`; they are generated.
+Keep the engine file, the archive or fetch script, the status changes, and the
+README row in the same commit. Commit `vendor/engines/` for archived engines;
+never commit `public/engines/` or `public/vendor/`, because they are generated.
