@@ -61,6 +61,30 @@
           <p id="version-note" class="field-note">Latest is selected by default.</p>
         </div>
 
+        <fieldset class="engine-field">
+          <legend>Transport</legend>
+          <div id="transport-list" class="engine-grid transport-grid"></div>
+        </fieldset>
+
+        <div class="transport-fields">
+          <div class="field" id="baremux-field">
+            <label for="baremux-select">BareMux version</label>
+            <select id="baremux-select" name="baremux"></select>
+          </div>
+          <div class="field" id="client-field">
+            <label for="client-select">Through</label>
+            <select id="client-select" name="client">
+              <option value="epoxy">Epoxy</option>
+              <option value="libcurl">Libcurl</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="client-version-select">Transport version</label>
+            <select id="client-version-select" name="transport-version"></select>
+          </div>
+        </div>
+        <p id="transport-note" class="field-note"></p>
+
         <div class="field">
           <label for="target-input">Website URL</label>
           <input
@@ -159,6 +183,10 @@
           <label for="settings-version">Preferred version</label>
           <select id="settings-version" name="version"></select>
         </div>
+
+        <p class="field-note">
+          Transport choices are saved from the home screen.
+        </p>
 
         <div class="field">
           <label for="settings-wisp">Preferred Wisp server</label>

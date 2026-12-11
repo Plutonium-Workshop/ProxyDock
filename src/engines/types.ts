@@ -1,3 +1,15 @@
+export type TransportMode = "baremux" | "epoxy" | "libcurl";
+export type TransportClient = "epoxy" | "libcurl";
+
+export type TransportChoice = {
+  mode: TransportMode;
+  /** Only used by the BareMux path with a 2.x manager. */
+  baremuxVersion: string;
+  /** The transport client. For direct engines this equals `mode`. */
+  client: TransportClient;
+  clientVersion: string;
+};
+
 /** Contract every engine in src/engines/defs must satisfy. */
 export type EngineOpenInput = {
   /** Fully validated http(s) URL. */
@@ -8,6 +20,8 @@ export type EngineOpenInput = {
   iframe: HTMLIFrameElement;
   /** One of the versions listed in /engines/status.json. */
   version: string;
+  /** The selected transport stack and versions. */
+  transport: TransportChoice;
 };
 
 export type EngineSession = {

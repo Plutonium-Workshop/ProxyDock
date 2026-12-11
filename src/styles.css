@@ -260,6 +260,24 @@ button {
   color: var(--danger);
 }
 
+.transport-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.transport-grid .engine-card {
+  padding: 12px 14px;
+}
+
+.transport-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.transport-fields .field {
+  min-width: 0;
+}
+
 /* ------------------------------- fields ------------------------------- */
 
 .field {
@@ -584,7 +602,9 @@ button {
 /* ------------------------------ responsive ---------------------------- */
 
 @media (max-width: 760px) {
-  .engine-grid {
+  .engine-grid,
+  .transport-grid,
+  .transport-fields {
     grid-template-columns: 1fr;
   }
 

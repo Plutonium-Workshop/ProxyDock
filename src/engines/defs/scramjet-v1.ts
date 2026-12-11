@@ -1,18 +1,17 @@
 import type { Engine } from "../types";
+import { registerEngineWorker, resetLegacyScramjetDatabase } from "../runtime";
 import {
-  broadcastTransport,
-  connectBareMux,
-  delay,
-  registerEngineWorker,
-  resetLegacyScramjetDatabase,
-} from "../runtime";
+  configureBareMux1,
+  connectBareMux2,
+  planFor,
+} from "../transports";
 
 /**
  * Scramjet v1, all four published versions, each in its own scope.
  *
  * 1.0.0/1.0.1/1.0.2 use a classic ScramjetServiceWorker and bare-mux 1.x.
- * 1.1.0 uses the controller/worker split, ScramjetController and bare-mux
- * 2.1.9. The two paths share nothing but the engine card.
+ * 1.1.0 uses the controller/worker split, ScramjetController and the
+ * bare-mux 2.1.9 worker it bundles. Both accept the selected transport.
  */
 const CONTROLLER_VERSION = "1.1.0";
 
@@ -49,22 +48,29 @@ export default {
   summary: "Early Scramjet pipeline. Useful as a compatibility fallback.",
   order: 2,
 
-  async open({ target, wisp, iframe, version }) {
+  async open({ target, wisp, iframe, version, transport }) {
     const base = `/engines/scramjet-v1/${version}/`;
+    const plan = planFor("scramjet-v1", version);
+    if (plan.kind !== "baremux") {
+      throw new Error("This Scramjet v1 version is not selectable.");
+    }
 
     if (version !== CONTROLLER_VERSION) {
-      await registerEngineWorker(`${base}sw.js`, base, { module: true });
+      // 1.0.x bundles bare-mux 1.x: register the worker that imports the
+      // chosen transport, then broadcast its name.
+      await registerEngineWorker(
+        `${base}sw-${transport.client}-${transport.clientVersion}.js`,
+        base,
+        { module: true },
+      );
+      await configureBareMux1(wisp);
 
       let current = target;
       const navigate = (url: string) => {
         current = url;
-        broadcastTransport(wisp);
         iframe.src = `${base}service/${encodeURIComponent(url)}`;
       };
 
-      broadcastTransport(wisp);
-      // Give the worker a moment to process the broadcast before its first fetch.
-      await delay(200);
       navigate(target);
 
       return {
@@ -111,7 +117,7 @@ export default {
 
     await resetLegacyScramjetDatabase();
     await controller.init();
-    await connectBareMux(wisp);
+    await connectBareMux2(wisp, transport);
 
     const frame = controller.createFrame(iframe);
     let current = target;

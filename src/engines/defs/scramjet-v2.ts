@@ -1,11 +1,6 @@
 import type { Engine } from "../types";
-import {
-  broadcastTransport,
-  delay,
-  registerEngineWorker,
-  resetLegacyScramjetDatabase,
-  withTimeout,
-} from "../runtime";
+import { registerEngineWorker, withTimeout } from "../runtime";
+import { createDirectTransport, planFor } from "../transports";
 
 /**
  * Scramjet v2, one service worker scope per version.
@@ -14,25 +9,12 @@ import {
  * are a pair: the controller asserts the core version it expects, so both
  * scripts must come from the same directory.
  *
- * The page keeps the transport (libcurl 2, proxy-transports era) and talks to
- * the service worker over a MessagePort. The controller adds a random id under
- * the configured prefix for every frame it makes.
+ * Scramjet v2 takes a proxy-transports client directly, so the selected
+ * transport is Epoxy 3.x or Libcurl 2.x (no bare-mux in the middle).
  */
 type EngineFrame = {
   go(url: string): void;
   reload(): void;
-};
-
-type ScramjetControllerClass = new (init: {
-  prefix: string;
-  files: { all: string; wasm: string; sync: string };
-  codec?: {
-    encode: (value: string) => string;
-    decode: (value: string) => string;
-  };
-}) => {
-  init(): Promise<void> | void;
-  createFrame(element: HTMLIFrameElement): EngineFrame;
 };
 
 type ScramjetControllerApi = {
@@ -87,73 +69,11 @@ export default {
   summary: "Current Scramjet. Best on modern, script-heavy sites.",
   order: 3,
 
-  async open({ target, wisp, iframe, version }) {
+  async open({ target, wisp, iframe, version, transport }) {
     const base = `/engines/scramjet-v2/${version}/`;
-
-    // 2.0.0-alpha predates the separate controller package. Its
-    // scramjet.all.js carries the controller, the worker loader and the
-    // client, so the page uses the same loadController() path as v1.1.0.
-    if (version === "2.0.0-alpha") {
-      await registerEngineWorker(`${base}sw.js`, base);
-      await loadScript(`${base}scramjet.all.js`);
-
-      const loader = (
-        window as unknown as {
-          $scramjetLoadController?: () =>
-            | ScramjetControllerClass
-            | { ScramjetController: ScramjetControllerClass };
-        }
-      ).$scramjetLoadController;
-      if (!loader) {
-        throw new Error("Scramjet v2.0.0-alpha did not register its controller.");
-      }
-
-      const loaded = loader();
-      const Controller =
-        typeof loaded === "function" ? loaded : loaded.ScramjetController;
-      if (!Controller) {
-        throw new Error("Scramjet v2.0.0-alpha did not register its controller.");
-      }
-
-      const controller = new Controller({
-        prefix: `${base}service/`,
-        files: {
-          all: `${base}scramjet.all.js`,
-          wasm: `${base}scramjet.wasm.wasm`,
-          sync: `${base}scramjet.sync.js`,
-        },
-        // 2.0.0-alpha defaults to an XOR codec; our URLs use plain
-        // encodeURIComponent so the worker can read the target scheme.
-        codec: {
-          encode: (value: string) => encodeURIComponent(value),
-          decode: (value: string) => decodeURIComponent(value),
-        },
-      });
-
-      // 2.0.0-alpha's config shape differs from v1.1.0, so start clean.
-      await resetLegacyScramjetDatabase(true);
-      await controller.init();
-      // This build bundles bare-mux 1.x, so the page broadcasts the transport
-      // name and the classic worker evaluates it after importScripts().
-      broadcastTransport(wisp);
-      await delay(200);
-
-      const frame = controller.createFrame(iframe);
-      let current = target;
-      const navigate = (url: string) => {
-        current = url;
-        frame.go(url);
-      };
-
-      frame.go(target);
-
-      return {
-        navigate,
-        reload: () => navigate(current),
-        destroy: () => {
-          // Switching engines unregisters this worker.
-        },
-      };
+    const plan = planFor("scramjet-v2", version);
+    if (plan.kind !== "direct") {
+      throw new Error("This Scramjet v2 alpha is archived but not selectable.");
     }
 
     const api = await loadControllerApi(base);
@@ -165,15 +85,13 @@ export default {
     api.config.wasmPath = `${base}scramjet.wasm.wasm`;
     api.config.injectPath = `${base}controller.inject.js`;
 
-    // libcurl 2 speaks proxy-transports, not bare-mux. Keep it out of the
-    // main bundle: it carries its own wasm.
-    const { default: LibcurlClient } = await import(
-      "@mercuryworkshop/libcurl-transport"
-    );
-    const transport = new LibcurlClient({ wisp });
+    const proxyTransport = await createDirectTransport(wisp, transport);
 
     const serviceworker = await registerEngineWorker(`${base}sw.js`, base);
-    const controller = new api.Controller({ serviceworker, transport });
+    const controller = new api.Controller({
+      serviceworker,
+      transport: proxyTransport,
+    });
 
     await withTimeout(
       controller.wait(),

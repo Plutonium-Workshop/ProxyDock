@@ -12,12 +12,8 @@
     "prebuild": "node scripts/sync-engines.mjs",
     "preview": "vite preview",
     "wisp": "node scripts/dev-wisp.mjs",
-    "vendor:legacy": "node scripts/vendor-legacy.mjs"
-  },
-  "dependencies": {
-    "@mercuryworkshop/bare-mux": "^2.1.9",
-    "@mercuryworkshop/epoxy-transport": "^2.1.29",
-    "@mercuryworkshop/libcurl-transport": "^2.0.6"
+    "vendor:legacy": "node scripts/vendor-legacy.mjs",
+    "vendor:baremux": "node scripts/vendor-baremux.mjs"
   },
   "devDependencies": {
     "tar": "^8.1.7",

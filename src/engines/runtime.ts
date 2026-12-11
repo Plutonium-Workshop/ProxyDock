@@ -1,60 +1,3 @@
-import { BareMuxConnection } from "@mercuryworkshop/bare-mux";
-
-/**
- * Shared plumbing for the bare-mux era engines (Ultraviolet and Scramjet v1).
- *
- * bare-mux keeps ONE transport in a SharedWorker. The page opens the
- * connection and picks the transport module; the service worker gets a
- * MessagePort over a BroadcastChannel named "bare-mux". That is why the
- * worker and the transport must be same-origin static files under /vendor,
- * not Vite imports: the SharedWorker fetches them itself.
- */
-const BAREMUX_WORKER = "/vendor/baremux/worker.js";
-const EPOXY_MODULE = "/vendor/epoxy/index.mjs";
-
-type BareMuxLike = {
-  setTransport(module: string, args: unknown[]): Promise<void>;
-};
-
-let connection: BareMuxLike | null = null;
-
-/**
- * Set the transport on every engine start. Do not cache this: registering or
- * unregistering a worker can restart the bare-mux SharedWorker, and a restart
- * loses the transport. Re-setting it is cheap and makes switching reliable.
- */
-export async function connectBareMux(wisp: string): Promise<void> {
-  if (!connection) {
-    connection = new BareMuxConnection(
-      BAREMUX_WORKER,
-    ) as unknown as BareMuxLike;
-  }
-
-  await withTimeout(
-    connection.setTransport(EPOXY_MODULE, [{ wisp }]),
-    15000,
-    "The proxy transport did not start. Reload the page and try again.",
-  );
-}
-
-/**
- * bare-mux 1.x has no SharedWorker. The page broadcasts a transport
- * constructor name and the service worker evaluates it. The name resolves to
- * `self.EpoxyTransport.EpoxyClient`, which our module workers define.
- */
-export function broadcastTransport(wisp: string): void {
-  const channel = new BroadcastChannel("bare-mux");
-  channel.postMessage({
-    type: "set",
-    data: { name: "EpoxyTransport.EpoxyClient", config: [{ wisp }] },
-  });
-  channel.close();
-}
-
-export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Scramjet 1.1.0 and 2.0.0-alpha store config in an IndexedDB named
  * "$scramjet" and only create its object stores during the first upgrade.
@@ -130,12 +73,17 @@ export async function registerEngineWorker(
   const scopeUrl = new URL(scope, location.origin).href;
   const engineRoot = new URL(ENGINE_ROOT, location.origin).href;
 
+  const scriptUrl = new URL(swPath, location.origin).href;
   const registrations = await navigator.serviceWorker.getRegistrations();
   for (const registration of registrations) {
-    if (
-      registration.scope.startsWith(engineRoot) &&
-      registration.scope !== scopeUrl
-    ) {
+    if (!registration.scope.startsWith(engineRoot)) continue;
+    if (registration.scope !== scopeUrl) {
+      await registration.unregister();
+      continue;
+    }
+    // Same scope but a different transport worker: drop the old registration
+    // instead of leaving the new worker in `waiting` behind the old one.
+    if (registration.active && registration.active.scriptURL !== scriptUrl) {
       await registration.unregister();
     }
   }
@@ -168,10 +116,9 @@ export async function registerEngineWorker(
 async function waitForActivation(
   registration: ServiceWorkerRegistration,
 ): Promise<ServiceWorker> {
-  if (registration.active?.state === "activated") {
-    return registration.active;
-  }
-
+  // A registration at the same scope can keep an old active worker while a new
+  // script installs. Wait for the pending worker; returning the old one would
+  // apply the previous transport.
   const worker =
     registration.installing ?? registration.waiting ?? registration.active;
   if (!worker) throw new Error("The service worker did not start.");

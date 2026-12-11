@@ -1,6 +1,25 @@
 import "./styles.css";
 import { engines } from "./engines/registry";
-import type { Engine, EngineSession } from "./engines/types";
+import type {
+  Engine,
+  EngineSession,
+  TransportChoice,
+  TransportClient,
+  TransportMode,
+} from "./engines/types";
+import {
+  bareMuxVersions,
+  defaultChoice,
+  isChoiceCompatible,
+  isTestedPair,
+  latestVersion,
+  loadTransportCatalog,
+  planFor,
+  versionsFor,
+  type EngineTransportPlan,
+  type TransportCatalog,
+  type TransportVersion,
+} from "./engines/transports";
 import { checkWisp, normalizeTarget, normalizeWisp } from "./engines/urls";
 
 const STORAGE_KEY = "proxydock.settings.v1";
@@ -18,6 +37,7 @@ type StatusMap = Record<string, VersionInfo[]>;
 type SavedSettings = {
   engineId: string;
   version: string;
+  transport: TransportChoice | null;
   wisp: string;
   remember: boolean;
 };
@@ -40,6 +60,13 @@ const engineList = query<HTMLElement>("#engine-list");
 const proxyForm = query<HTMLFormElement>("#proxy-form");
 const versionSelect = query<HTMLSelectElement>("#version-select");
 const versionNote = query<HTMLElement>("#version-note");
+const transportList = query<HTMLElement>("#transport-list");
+const baremuxField = query<HTMLElement>("#baremux-field");
+const baremuxSelect = query<HTMLSelectElement>("#baremux-select");
+const clientField = query<HTMLElement>("#client-field");
+const clientSelect = query<HTMLSelectElement>("#client-select");
+const clientVersionSelect = query<HTMLSelectElement>("#client-version-select");
+const transportNote = query<HTMLElement>("#transport-note");
 const targetInput = query<HTMLInputElement>("#target-input");
 const wispInput = query<HTMLInputElement>("#wisp-input");
 const formError = query<HTMLElement>("#form-error");
@@ -70,6 +97,8 @@ const settingsClose = query<HTMLButtonElement>("#settings-close");
 const settingsError = query<HTMLElement>("#settings-error");
 
 let status: StatusMap = {};
+let catalog: TransportCatalog | null = null;
+let transportPlan: EngineTransportPlan | null = null;
 let session: EngineSession | null = null;
 let remember = true;
 let runId = 0;
@@ -84,9 +113,36 @@ function readSaved(): SavedSettings | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedSettings>;
     if (!parsed || typeof parsed !== "object") return null;
+    const rawTransport = parsed.transport as Partial<TransportChoice> | undefined;
+    const mode: TransportMode | "" =
+      rawTransport?.mode === "epoxy" || rawTransport?.mode === "libcurl"
+        ? rawTransport.mode
+        : rawTransport?.mode === "baremux"
+          ? "baremux"
+          : "";
+    const client: TransportClient | "" =
+      rawTransport?.client === "epoxy" || rawTransport?.client === "libcurl"
+        ? rawTransport.client
+        : "";
+
     return {
       engineId: typeof parsed.engineId === "string" ? parsed.engineId : "",
       version: typeof parsed.version === "string" ? parsed.version : "",
+      transport:
+        mode && client
+          ? {
+              mode,
+              baremuxVersion:
+                typeof rawTransport?.baremuxVersion === "string"
+                  ? rawTransport.baremuxVersion
+                  : "",
+              client,
+              clientVersion:
+                typeof rawTransport?.clientVersion === "string"
+                  ? rawTransport.clientVersion
+                  : "",
+            }
+          : null,
       wisp: typeof parsed.wisp === "string" ? parsed.wisp : "",
       remember: parsed.remember !== false,
     };
@@ -231,6 +287,7 @@ function updateVersionNote(): void {
 function renderEngines(
   preferredId: string,
   preferredVersion?: string,
+  preferredTransport?: TransportChoice | null,
 ): void {
   engineList.innerHTML = engines
     .map((engine) => {
@@ -257,6 +314,7 @@ function renderEngines(
     .join("");
 
   renderVersionOptions(preferredId, preferredVersion);
+  renderTransport(preferredId, selectedVersion(), preferredTransport ?? null);
 }
 
 function selectedEngineId(): string {
@@ -270,11 +328,258 @@ function selectedVersion(): string {
   return versionSelect.value;
 }
 
+function selectedTransportMode(): TransportMode {
+  const checked = transportList.querySelector<HTMLInputElement>(
+    'input[name="transport"]:checked',
+  );
+  return (checked?.value as TransportMode | undefined) ?? "baremux";
+}
+
+function currentTransportChoice(): TransportChoice {
+  const mode = selectedTransportMode();
+  if (mode === "baremux") {
+    return {
+      mode,
+      baremuxVersion: baremuxSelect.value,
+      client: (clientSelect.value as TransportClient) || "epoxy",
+      clientVersion: clientVersionSelect.value,
+    };
+  }
+
+  return {
+    mode,
+    baremuxVersion: "",
+    client: mode,
+    clientVersion: clientVersionSelect.value,
+  };
+}
+
+function transportLabel(choice: TransportChoice): string {
+  if (choice.mode === "baremux") {
+    const manager = choice.baremuxVersion
+      ? `BareMux ${choice.baremuxVersion}`
+      : "BareMux 1.x (inside the engine)";
+    return `${manager} + ${choice.client === "epoxy" ? "Epoxy" : "Libcurl"} ${choice.clientVersion}`;
+  }
+  return `${choice.mode === "epoxy" ? "Epoxy" : "Libcurl"} ${choice.clientVersion}`;
+}
+
+function fillVersionSelect(
+  select: HTMLSelectElement,
+  entries: TransportVersion[],
+  preferred: string | undefined,
+): void {
+  select.replaceChildren();
+
+  if (!entries.length) {
+    select.append(new Option("No compatible versions", ""));
+    select.disabled = true;
+    return;
+  }
+
+  for (const entry of [...entries].reverse()) {
+    const option = new Option(`v${entry.version}`, entry.version);
+    if (entry.note) option.title = entry.note;
+    select.append(option);
+  }
+
+  const known = entries.some((entry) => entry.version === preferred);
+  select.value = known && preferred ? preferred : latestVersion(entries);
+  select.disabled = false;
+}
+
+function fillClientVersions(
+  plan: EngineTransportPlan,
+  client: TransportClient,
+  preferred: string | undefined,
+): void {
+  const entries = versionsFor(catalog, client, plan.clientApis[client]);
+  fillVersionSelect(clientVersionSelect, entries, preferred);
+}
+
+function updateTransportNote(
+  plan: EngineTransportPlan,
+  choice: TransportChoice,
+): void {
+  if (plan.kind === "none") {
+    transportNote.textContent =
+      "This version is archived but not selectable.";
+    return;
+  }
+
+  if (!catalog) {
+    transportNote.textContent =
+      "Transport files did not build. Run `npm run build`, then reload.";
+    return;
+  }
+
+  if (!choice.clientVersion) {
+    transportNote.textContent =
+      "No compatible transport version was found for this engine.";
+    return;
+  }
+
+  const tested = isTestedPair(
+    selectedEngineId(),
+    versionSelect.value,
+    choice,
+  );
+  let text = `${transportLabel(choice)}. ${
+    tested
+      ? "Tested with this engine version."
+      : "Not tested with this exact engine version."
+  }`;
+
+  if (plan.baremuxApi === 1) {
+    text +=
+      " This engine includes BareMux 1.x; the BareMux version cannot be changed.";
+  }
+
+  transportNote.textContent = text;
+}
+
+function applyTransportFields(
+  plan: EngineTransportPlan,
+  mode: TransportMode,
+  preferred?: TransportChoice | null,
+): void {
+  if (plan.kind === "none") {
+    baremuxField.hidden = false;
+    clientField.hidden = false;
+    baremuxSelect.replaceChildren(new Option("Not available", ""));
+    baremuxSelect.disabled = true;
+    clientSelect.replaceChildren(new Option("Not available", ""));
+    clientSelect.disabled = true;
+    clientVersionSelect.replaceChildren(new Option("Not available", ""));
+    clientVersionSelect.disabled = true;
+    transportNote.textContent =
+      "This version is archived but not selectable.";
+    return;
+  }
+
+  if (mode === "baremux") {
+    baremuxField.hidden = false;
+    clientField.hidden = false;
+
+    if (plan.baremuxApi === 2) {
+      fillVersionSelect(
+        baremuxSelect,
+        bareMuxVersions(catalog, 2),
+        preferred?.mode === "baremux" ? preferred.baremuxVersion : undefined,
+      );
+    } else {
+      baremuxSelect.replaceChildren(
+        new Option("Bundled with engine (1.x)", ""),
+      );
+      baremuxSelect.disabled = true;
+    }
+
+    const clients = plan.clients;
+    clientSelect.replaceChildren(
+      ...clients.map(
+        (client) =>
+          new Option(client === "epoxy" ? "Epoxy" : "Libcurl", client),
+      ),
+    );
+    const chosenClient =
+      preferred?.mode === "baremux" && clients.includes(preferred.client)
+        ? preferred.client
+        : (clients[0] ?? "epoxy");
+    clientSelect.value = chosenClient;
+    clientSelect.disabled = clients.length < 2;
+
+    fillClientVersions(
+      plan,
+      chosenClient,
+      preferred?.mode === "baremux" ? preferred.clientVersion : undefined,
+    );
+  } else {
+    baremuxField.hidden = true;
+    clientField.hidden = true;
+    fillClientVersions(
+      plan,
+      mode,
+      preferred && preferred.mode === mode
+        ? preferred.clientVersion
+        : undefined,
+    );
+  }
+
+  updateTransportNote(plan, currentTransportChoice());
+}
+
+function renderTransport(
+  engineId: string,
+  engineVersion: string,
+  preferred?: TransportChoice | null,
+): void {
+  const plan = planFor(engineId, engineVersion);
+  transportPlan = plan;
+
+  const modes: {
+    mode: TransportMode;
+    name: string;
+    note: string;
+    enabled: boolean;
+  }[] = [
+    {
+      mode: "baremux",
+      name: "BareMux",
+      note: "BareMux manager with Epoxy or Libcurl.",
+      enabled: plan.kind === "baremux",
+    },
+    {
+      mode: "epoxy",
+      name: "Epoxy",
+      note: "Direct Epoxy client for Scramjet v2.",
+      enabled: plan.kind === "direct" && plan.clients.includes("epoxy"),
+    },
+    {
+      mode: "libcurl",
+      name: "Libcurl",
+      note: "Direct Libcurl client for Scramjet v2.",
+      enabled: plan.kind === "direct" && plan.clients.includes("libcurl"),
+    },
+  ];
+
+  let mode: TransportMode = preferred?.mode ?? "baremux";
+  if (!modes.some((entry) => entry.mode === mode && entry.enabled)) {
+    mode =
+      plan.kind === "direct"
+        ? plan.clients.includes("libcurl")
+          ? "libcurl"
+          : "epoxy"
+        : "baremux";
+  }
+
+  transportList.innerHTML = modes
+    .map((entry) => {
+      const checked = entry.enabled && entry.mode === mode;
+      return `
+        <label class="engine-card${entry.enabled ? "" : " is-missing"}">
+          <input type="radio" name="transport" value="${entry.mode}"
+            ${checked ? "checked" : ""} ${entry.enabled ? "" : "disabled"} />
+          <span class="engine-body">
+            <span class="engine-head">
+              <strong>${entry.name}</strong>
+            </span>
+            <span class="engine-note">${
+              entry.enabled ? entry.note : "Not available for this engine."
+            }</span>
+          </span>
+        </label>`;
+    })
+    .join("");
+
+  applyTransportFields(plan, mode, preferred);
+}
+
 function persistCurrent(): void {
   if (!remember) return;
   writeSaved({
     engineId: selectedEngineId(),
     version: selectedVersion(),
+    transport: currentTransportChoice(),
     wisp: wispInput.value,
     remember: true,
   });
@@ -360,6 +665,7 @@ function armSlowLoadHint(): void {
 async function openProxy(
   engine: Engine,
   version: string,
+  transport: TransportChoice,
   target: string,
   wisp: string,
 ): Promise<void> {
@@ -370,6 +676,7 @@ async function openProxy(
   home.hidden = true;
   proxyView.hidden = false;
   engineBadge.textContent = `${engine.name} · v${version}`;
+  engineBadge.title = transportLabel(transport);
   proxyUrlInput.value = target;
   document.title = `${engine.name} ${version} — ProxyDock`;
   proxyFrame.src = "about:blank";
@@ -392,7 +699,7 @@ async function openProxy(
         {
           label: "Try again",
           primary: true,
-          run: () => void openProxy(engine, version, target, wisp),
+          run: () => void openProxy(engine, version, transport, target, wisp),
         },
         { label: "Back to home", run: goHome },
       ],
@@ -404,7 +711,13 @@ async function openProxy(
 
   // Save only after the Wisp has answered, so a typo does not stick.
   if (remember) {
-    writeSaved({ engineId: engine.id, version, wisp, remember: true });
+    writeSaved({
+      engineId: engine.id,
+      version,
+      transport,
+      wisp,
+      remember: true,
+    });
   }
 
   setOverlay({
@@ -420,6 +733,7 @@ async function openProxy(
       wisp,
       iframe: proxyFrame,
       version,
+      transport,
     });
     if (id !== runId) {
       opened.destroy();
@@ -437,7 +751,7 @@ async function openProxy(
         {
           label: "Try again",
           primary: true,
-          run: () => void openProxy(engine, version, target, wisp),
+          run: () => void openProxy(engine, version, transport, target, wisp),
         },
         { label: "Back to home", run: goHome },
       ],
@@ -583,15 +897,21 @@ function saveSettings(): void {
     return;
   }
 
+  const plan = planFor(engineId, version);
+  let transport = currentTransportChoice();
+  if (!isChoiceCompatible(transport, plan, catalog)) {
+    transport = defaultChoice(plan, catalog);
+  }
+
   remember = settingsRemember.checked;
   if (remember) {
-    writeSaved({ engineId, version, wisp, remember: true });
+    writeSaved({ engineId, version, transport, wisp, remember: true });
   } else {
     clearSaved();
   }
 
   wispInput.value = wisp;
-  renderEngines(engineId, version);
+  renderEngines(engineId, version, transport);
   settingsDialog.close();
 }
 
@@ -618,9 +938,10 @@ async function init(): Promise<void> {
   remember = saved?.remember ?? true;
 
   await loadStatus();
+  catalog = await loadTransportCatalog();
 
   const engineId = pickEngineId(saved?.engineId);
-  renderEngines(engineId, saved?.version);
+  renderEngines(engineId, saved?.version, saved?.transport ?? null);
   targetInput.value = "";
   wispInput.value = saved?.wisp?.trim() ? saved.wisp : DEFAULT_WISP;
   clearTimeout(slowLoadTimer);
@@ -650,6 +971,15 @@ proxyForm.addEventListener("submit", (event) => {
     return;
   }
 
+  const plan = planFor(engine.id, version);
+  const transport = currentTransportChoice();
+  if (!isChoiceCompatible(transport, plan, catalog)) {
+    showFormError(
+      "That transport does not work with this engine version. Choose another one.",
+    );
+    return;
+  }
+
   let target: string;
   let wisp: string;
   try {
@@ -663,19 +993,53 @@ proxyForm.addEventListener("submit", (event) => {
   targetInput.value = target;
   wispInput.value = wisp;
 
-  void openProxy(engine, version, target, wisp);
+  void openProxy(engine, version, transport, target, wisp);
 });
 
 engineList.addEventListener("change", (event) => {
   const input = event.target as HTMLInputElement;
   if (input.name !== "engine") return;
   hideFormError();
+  const preferred = currentTransportChoice();
   renderVersionOptions(input.value);
+  renderTransport(input.value, selectedVersion(), preferred);
   persistCurrent();
 });
 
 versionSelect.addEventListener("change", () => {
   updateVersionNote();
+  renderTransport(
+    selectedEngineId(),
+    versionSelect.value,
+    currentTransportChoice(),
+  );
+  persistCurrent();
+});
+
+transportList.addEventListener("change", (event) => {
+  const input = event.target as HTMLInputElement;
+  if (input.name !== "transport" || !transportPlan) return;
+  hideFormError();
+  applyTransportFields(transportPlan, selectedTransportMode(), null);
+  persistCurrent();
+});
+
+baremuxSelect.addEventListener("change", () => {
+  if (!transportPlan) return;
+  updateTransportNote(transportPlan, currentTransportChoice());
+  persistCurrent();
+});
+
+clientSelect.addEventListener("change", () => {
+  if (!transportPlan) return;
+  fillClientVersions(transportPlan, clientSelect.value as TransportClient, undefined);
+  updateTransportNote(transportPlan, currentTransportChoice());
+  persistCurrent();
+});
+
+clientVersionSelect.addEventListener("change", () => {
+  if (!transportPlan) return;
+  updateTransportNote(transportPlan, currentTransportChoice());
   persistCurrent();
 });
 
