@@ -211,6 +211,15 @@ export function transportUrl(client: TransportClient, version: string): string {
   return `/vendor/${client}/${version}/transport.mjs`;
 }
 
+/**
+ * Load a file from `/vendor/`. Vite serves `/public` as-is and blocks plain
+ * dynamic imports of it in dev, so the import runs through a hidden function.
+ */
+const loadVendorModule = new Function(
+  "url",
+  "return import(url)",
+) as (url: string) => Promise<unknown>;
+
 function broadcastTransport(wisp: string): void {
   const channel = new BroadcastChannel(BAREMUX_CHANNEL);
   channel.postMessage({
@@ -227,7 +236,7 @@ export async function connectBareMux2(
 ): Promise<void> {
   const version = choice.baremuxVersion;
   const page = `/vendor/baremux/${version}/page.mjs`;
-  const module = (await import(/* @vite-ignore */ page)) as {
+  const module = (await loadVendorModule(page)) as {
     BareMuxConnection: new (worker: string) => {
       setTransport(module: string, args: unknown[]): Promise<void>;
     };
@@ -269,8 +278,8 @@ export async function createDirectTransport(
   wisp: string,
   choice: TransportChoice,
 ): Promise<unknown> {
-  const module = (await import(
-    /* @vite-ignore */ transportUrl(choice.client, choice.clientVersion)
+  const module = (await loadVendorModule(
+    transportUrl(choice.client, choice.clientVersion),
   )) as { default: new (options: { wisp: string }) => unknown };
 
   if (!module.default) {

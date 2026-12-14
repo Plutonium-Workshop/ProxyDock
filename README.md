@@ -73,7 +73,12 @@ local Wisp server and the newest client in its line. All 56 combinations passed:
 | Scramjet v2 2.0.67-alpha–2.1.0 (4) | Epoxy 3.0.2 | pass |
 | Scramjet v2 2.0.67-alpha–2.1.0 (4) | Libcurl 2.0.6 | pass |
 
-Reload and "open another URL" were spot-checked, not repeated for all 56. The
+Reload was spot-checked, not repeated for all 56. The opened site fills the
+window and has no toolbar, so its URLs are not shown. Press Escape, or use the
+button on the error overlay, to return home. The tab shows the site's title.
+Its icon is copied too when the engine serves images through the proxy, as
+Scramjet v2 does; Ultraviolet leaves the icon URL alone, so the tab keeps the
+ProxyDock icon rather than fetching from the site directly. The
 older client releases have the same API as the tested one but were not opened;
 the UI marks them "not tested". Bare-mux 2.0.0 and 2.1.0 were also opened with
 Ultraviolet 3.2.10 and Scramjet v1 1.1.0 and passed. A spot check of older
@@ -187,6 +192,10 @@ bare-mux 1.x resolves the transport constructor name inside the worker. Hosts
 that set a Content-Security-Policy for worker scripts must allow `'unsafe-eval'`
 and `'wasm-unsafe-eval'` for those engines.
 
+The page loads its bare-mux and transport modules through a hidden `import()`,
+because Vite serves `/public` as-is and blocks plain dynamic imports of it in
+dev. A CSP for page scripts must also allow `'unsafe-eval'`.
+
 ## Run it
 
 Requirements: Node.js 20 or newer, and a Wisp server.
@@ -273,7 +282,7 @@ Minimal Wisp servers:
 
 ## How it works
 
-- `index.html` is the whole UI: home screen, proxy view, settings dialog.
+- `index.html` is the whole UI: home screen and proxy view.
 - `src/main.ts` loads `/engines/status.json`, renders the engine and version
   pickers, validates input, checks the Wisp, and shows errors.
 - `src/engines/registry.ts` auto-loads every file in `src/engines/defs/`, so a

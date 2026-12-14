@@ -11,201 +11,118 @@
     <title>ProxyDock</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f14'/%3E%3Cpath d='M18 20h28v8H18zM18 36h18v8H18z' fill='%235eead4'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ffffff'/%3E%3Cpath d='M18 20h28v8H18zM18 36h18v8H18z' fill='%23000000'/%3E%3C/svg%3E"
     />
   </head>
   <body>
     <main id="home" class="home">
       <header class="masthead">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
-          <span class="brand-name">ProxyDock</span>
-        </div>
-        <button id="settings-btn" class="ghost-button" type="button" aria-label="Settings">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <path
-              d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-            />
-            <path
-              d="M19.4 13a7.9 7.9 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-1.7-1L14.8 3h-4l-.5 2.9a7.7 7.7 0 0 0-1.7 1l-2.4-1-2 3.4L6.2 11a7.9 7.9 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 1.7 1l.5 2.9h4l.5-2.9a7.7 7.7 0 0 0 1.7-1l2.4 1 2-3.4L19.4 13Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
+        <h1 class="logo">ProxyDock</h1>
+        <p class="tagline">Free proxy compute for all.</p>
       </header>
 
-      <section class="hero">
-        <p class="eyebrow">Client-side web proxy front end</p>
-        <h1>One dock.<br /><span>Any engine.</span></h1>
-        <p class="lede">
-          Pick a proxy engine, enter a website, and point it at your Wisp server.
-          The site loads in place, inside an iframe the engine controls.
-        </p>
+      <div id="flow" class="flow">
+        <section class="picker" aria-labelledby="picker-title">
+          <h2 id="picker-title" class="picker-title">To get started, select a proxy.</h2>
+          <ol id="proxy-list" class="proxy-list"></ol>
+        </section>
+
+      <section id="version-step" class="step" hidden>
+        <p id="version-title" class="step-title"></p>
+        <p id="version-list" class="version-list"></p>
+        <form id="version-form" class="version-form" autocomplete="off">
+          <label class="prompt" for="version-input">version&gt;</label>
+          <input
+            id="version-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            aria-label="Type a version"
+          />
+        </form>
+        <p id="version-error" class="step-note" role="alert" hidden></p>
       </section>
 
-      <form id="proxy-form" class="dock" novalidate>
-        <fieldset class="engine-field">
-          <legend>Proxy engine</legend>
-          <div id="engine-list" class="engine-grid"></div>
-        </fieldset>
+      <section id="transport-step" class="step" hidden>
+        <p id="transport-title" class="step-title"></p>
+        <ol id="transport-list" class="proxy-list"></ol>
+      </section>
 
-        <div class="field">
-          <label for="version-select">Engine version</label>
-          <select id="version-select" name="version"></select>
-          <p id="version-note" class="field-note">Latest is selected by default.</p>
-        </div>
-
-        <fieldset class="engine-field">
-          <legend>Transport</legend>
-          <div id="transport-list" class="engine-grid transport-grid"></div>
-        </fieldset>
-
-        <div class="transport-fields">
-          <div class="field" id="baremux-field">
-            <label for="baremux-select">BareMux version</label>
-            <select id="baremux-select" name="baremux"></select>
-          </div>
-          <div class="field" id="client-field">
-            <label for="client-select">Through</label>
-            <select id="client-select" name="client">
-              <option value="epoxy">Epoxy</option>
-              <option value="libcurl">Libcurl</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="client-version-select">Transport version</label>
-            <select id="client-version-select" name="transport-version"></select>
-          </div>
-        </div>
-        <p id="transport-note" class="field-note"></p>
-
-        <div class="field">
-          <label for="target-input">Website URL</label>
+      <section id="transport-version-step" class="step" hidden>
+        <p id="transport-version-title" class="step-title"></p>
+        <p id="transport-version-list" class="version-list"></p>
+        <form id="transport-version-form" class="version-form" autocomplete="off">
+          <label class="prompt" for="transport-version-input">version&gt;</label>
           <input
-            id="target-input"
-            name="target"
+            id="transport-version-input"
             type="text"
-            inputmode="url"
+            spellcheck="false"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
-            placeholder="https://example.com"
-            required
+            aria-label="Type a transport version"
           />
-        </div>
+        </form>
+        <p id="transport-version-error" class="step-note" role="alert" hidden></p>
+      </section>
 
-        <div class="field">
-          <label for="wisp-input">Wisp server</label>
+      <section id="wisp-step" class="step" hidden>
+        <p id="wisp-title" class="step-title">Enter your Wisp server.</p>
+        <form id="wisp-form" class="version-form" autocomplete="off">
+          <label class="prompt" for="wisp-input">wisp&gt;</label>
           <input
             id="wisp-input"
-            name="wisp"
             type="text"
-            inputmode="url"
+            spellcheck="false"
             autocomplete="off"
             autocapitalize="off"
-            spellcheck="false"
-            placeholder="wss://wisp.plutoniumnet.work/"
+            aria-label="Wisp server"
+            value="wss://"
           />
-          <p class="field-note">
-            ProxyDock sends traffic only to this server.
-            <button id="public-wisp-btn" class="link-button" type="button">Use a public demo server</button>
-          </p>
-        </div>
+        </form>
+        <p id="wisp-error" class="step-note" role="alert" hidden></p>
+      </section>
 
-        <button id="go-button" class="primary-button" type="submit">Go</button>
-        <p id="form-error" class="form-error" role="alert" hidden></p>
-      </form>
+      <section id="url-step" class="step" hidden>
+        <p id="url-title" class="step-title">Enter your preferred URL.</p>
+        <form id="url-form" class="version-form" autocomplete="off">
+          <label class="prompt" for="url-input">url&gt;</label>
+          <input
+            id="url-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            aria-label="Website URL"
+          />
+        </form>
+        <p id="url-error" class="step-note" role="alert" hidden></p>
+      </section>
 
-      <footer class="home-footer">
-        <p>
-          MIT licensed. These proxies are for lawful use only. Do not use ProxyDock to
-          break the law or to violate the rules of a site.
-        </p>
-      </footer>
+      <section id="done-step" class="step" hidden>
+        <p class="step-title">Your link is ready.</p>
+        <a id="setup-link" class="setup-link" href="#"></a>
+        <p class="step-note-quiet">Press Enter to open the link. Press Space to start again.</p>
+      </section>
+      </div>
     </main>
 
     <section id="proxy-view" class="proxy-view" hidden>
-      <header class="proxy-bar">
-        <button id="back-btn" class="ghost-button back-button" type="button">
-          <span aria-hidden="true">←</span> Home
-        </button>
-        <span id="engine-badge" class="engine-badge"></span>
-        <form id="proxy-url-form" class="proxy-url-form">
-          <input
-            id="proxy-url"
-            type="text"
-            inputmode="url"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            aria-label="Load a new URL through the proxy"
-          />
-          <button class="ghost-button" type="submit">Open</button>
-        </form>
-        <button id="reload-btn" class="ghost-button" type="button">Reload</button>
-      </header>
-
-      <div class="frame-wrap">
-        <iframe id="proxy-frame" title="Proxied website" allow="fullscreen; clipboard-read; clipboard-write"></iframe>
-        <div id="overlay" class="overlay" hidden>
-          <div class="overlay-card" role="status" aria-live="polite">
-            <span id="spinner" class="spinner" aria-hidden="true"></span>
-            <h2 id="overlay-title"></h2>
-            <p id="overlay-detail"></p>
-            <div id="overlay-actions" class="overlay-actions"></div>
-          </div>
+      <iframe
+        id="proxy-frame"
+        title="Proxied website"
+        allow="fullscreen; clipboard-read; clipboard-write"
+      ></iframe>
+      <div id="overlay" class="overlay" hidden>
+        <div class="overlay-body" role="status" aria-live="polite">
+          <h2 id="overlay-title" class="overlay-title">Loading</h2>
+          <div id="loading-bar" class="loading-bar" aria-hidden="true"></div>
+          <dl id="overlay-config" class="overlay-config"></dl>
+          <p id="overlay-detail" class="overlay-detail"></p>
+          <div id="overlay-actions" class="overlay-actions"></div>
         </div>
       </div>
     </section>
-
-    <dialog id="settings-dialog" class="settings-dialog">
-      <form id="settings-form" class="settings-form">
-        <div class="settings-head">
-          <h2>Saved settings</h2>
-          <button id="settings-close" class="ghost-button" type="button" aria-label="Close settings">✕</button>
-        </div>
-        <p class="field-note">
-          Your choice is stored in this browser only. Nothing is sent to a server.
-        </p>
-
-        <div class="field">
-          <label for="settings-engine">Preferred engine</label>
-          <select id="settings-engine" name="engine"></select>
-        </div>
-
-        <div class="field">
-          <label for="settings-version">Preferred version</label>
-          <select id="settings-version" name="version"></select>
-        </div>
-
-        <p class="field-note">
-          Transport choices are saved from the home screen.
-        </p>
-
-        <div class="field">
-          <label for="settings-wisp">Preferred Wisp server</label>
-          <input id="settings-wisp" name="wisp" type="text" spellcheck="false" autocomplete="off" />
-        </div>
-
-        <label class="check-row">
-          <input id="settings-remember" type="checkbox" />
-          <span>Remember these choices in localStorage</span>
-        </label>
-
-        <p id="settings-error" class="form-error" role="alert" hidden></p>
-
-        <div class="settings-actions">
-          <button id="settings-clear" class="ghost-button" type="button">Clear saved settings</button>
-          <button class="primary-button small" type="submit">Save</button>
-        </div>
-      </form>
-    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
